@@ -102,24 +102,116 @@ trace: it continues into `outbox-relay`, then `search` and `cache-invalidator`.
 
 ## Run it on Kubernetes (kind)
 
-Needs Docker, [kind](https://kind.sigs.k8s.io), kubectl and Helm.
+Steps for a Mac, from nothing to a working dashboard and back. Needs this repo and
+newsroom-api side by side, Node 22, and these tools (once):
 
 ```bash
-./scripts/kind-up.sh              # cluster, ingress-nginx, images, infrastructure, Helm release
-curl http://newsroom.localtest.me/articles
-curl 'http://newsroom.localtest.me/search?q=monsoon'
-./scripts/rolling-update-drill.sh # k6 traffic while every API pod is replaced
-kind delete cluster --name newsroom
+brew install colima docker docker-buildx kind kubernetes-cli helm
 ```
 
-`*.localtest.me` always points to 127.0.0.1, so there's nothing to add to
-`/etc/hosts`. To get a token here, run `npm run token` in newsroom-api with
-`OIDC_ISSUER=http://auth.localtest.me/realms/newsroom`.
+Homebrew prints how to let Docker find `docker-buildx`: add `cliPluginsExtraDirs` to
+`~/.docker/config.json`. Run everything below from this folder.
 
-The chart is checked with `helm lint` and every rendered manifest is validated against
-the Kubernetes 1.32 schemas (`kubeconform`, 33 resources, in CI). I built this where
-kind couldn't start a cluster, so the Kubernetes part has not been run end to end yet:
-run `kind-up.sh` once on your machine and fix anything it shows before you demo it.
+**1. Start Docker.** On an 8 GB Mac, close heavy apps first: this takes up to 4 GB.
+
+```bash
+colima start --cpu 4 --memory 4 --disk 30
+```
+
+**2. Build and start everything.** Takes about 5 minutes. It's safe to run again.
+
+```bash
+./scripts/kind-up.sh
+```
+
+**3. Check the pods.** Every pod should be `Running`, except two `ingress-nginx-admission`
+jobs that show `Completed`. The API should answer too.
+
+```bash
+kubectl get pods -A
+curl -i http://newsroom.localtest.me/articles
+```
+
+`*.localtest.me` always points to 127.0.0.1, so there's nothing to add to `/etc/hosts`.
+
+**4. Open Grafana and Jaeger.** Run each command in its own terminal tab and leave it
+running.
+
+```bash
+kubectl port-forward svc/grafana 3002:3000
+```
+
+```bash
+kubectl port-forward svc/jaeger 16686:16686
+```
+
+- Grafana: http://localhost:3002/d/newsroom
+- Jaeger: http://localhost:16686
+
+Grafana is on 3002 here because the sign-in in the next step needs port 3001.
+
+**5. Publish test articles.** This opens Keycloak in your browser. Sign in as `ravi`,
+an editor who can both write and publish; the demo password is in the newsroom-api README.
+
+```bash
+TOKEN=$(OIDC_ISSUER=http://auth.localtest.me/realms/newsroom node ../newsroom-api/scripts/get-token.mjs)
+```
+
+The token lasts 5 minutes. In the same terminal, publish 10 articles over about 30
+seconds. Each line should end in `published`:
+
+```bash
+API=http://newsroom.localtest.me
+for i in {1..10}; do
+  id=$(curl -s -X POST $API/articles -H "Authorization: Bearer $TOKEN" \
+    -H 'content-type: application/json' \
+    -d "{\"title\": \"Monsoon test $i\", \"body\": \"The rains arrived.\", \"tags\": [\"Weather\"]}" | jq -r .id)
+  curl -s -X POST "$API/articles/$id/submit" -H "Authorization: Bearer $TOKEN" > /dev/null
+  curl -s -X POST "$API/articles/$id/publish" -H "Authorization: Bearer $TOKEN" | jq -r '"\(.title): \(.status)"'
+  sleep 3
+done
+curl -s "$API/search?q=monsoon" | jq
+```
+
+Then look at:
+
+- **Grafana:** "Events handled per second" fills in within about 30 seconds. "API errors
+  (5xx)" says "No data" until a request fails, which is what you want.
+- **Jaeger:** pick the service `newsroom-api` and open a `POST /articles/:id/publish`
+  trace. It continues into the relay, `search` and `cache-invalidator`.
+
+To see a deploy drop no requests: `bash scripts/rolling-update-drill.sh`.
+
+**6. Stop or delete it.** Press Ctrl+C in the port-forward tabs, then pick one.
+
+Pause it and free the memory. Articles are kept, but Kafka's topics aren't, so the
+consumers crash after a restart until `kind-up.sh` creates the topics again:
+
+```bash
+colima stop
+```
+
+```bash
+colima start && ./scripts/kind-up.sh
+```
+
+Delete the cluster and its data, but keep Colima and the built images for next time:
+
+```bash
+kind delete cluster --name newsroom
+colima stop
+```
+
+Delete everything and free the disk space. This removes **all** Docker containers, images
+and volumes in Colima, not only this project's:
+
+```bash
+colima delete --data
+```
+
+CI runs `helm lint` on the chart and validates every manifest against the Kubernetes 1.32
+schemas (`kubeconform`, 36 resources). On Dec 24, 2026, `kind-up.sh` ran from an empty
+cluster to every pod running on an 8 GB Apple silicon Mac.
 
 ## Tests
 
@@ -197,7 +289,7 @@ packages/shared/      event contract (zod), consumer loop with retries and DLT, 
 services/search/      Kafka consumer + GET /search, full-text search in its own Postgres database
 services/cache-invalidator/  Kafka consumer that deletes cached articles from Redis
 charts/newsroom/      Helm chart for the platform's own services
-k8s/infra/            local-only Postgres, Redis, Kafka, Keycloak, Jaeger, Prometheus for kind
+k8s/infra/            local-only Postgres, Redis, Kafka, Keycloak, Jaeger, Prometheus, Grafana for kind
 kind/                 cluster config
 observability/        Prometheus config and alerts, Grafana dashboard
 scripts/              kind-up.sh, rolling-update-drill.sh
