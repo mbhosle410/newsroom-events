@@ -180,6 +180,16 @@ Then look at:
 - **Jaeger:** pick the service `newsroom-api` and open a `POST /articles/:id/publish`
   trace. It continues into the relay, `search` and `cache-invalidator`.
 
+What it looked like on kind after publishing 10 articles:
+
+![Grafana dashboard after the publishes: both consumers handled the events, and consumer lag stayed at 0](docs/demo/kind-grafana.png)
+
+"API errors" is empty because no request failed.
+
+![One publish in Jaeger: a single trace through the API, the relay, the cache invalidator and search](docs/demo/kind-publish-trace.png)
+
+One publish, 841 ms from the API call to the article being indexed for search.
+
 To see a deploy drop no requests: `bash scripts/rolling-update-drill.sh`.
 
 **6. Stop or delete it.** Press Ctrl+C in the port-forward tabs, then pick one.
