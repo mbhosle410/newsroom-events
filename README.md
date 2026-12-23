@@ -157,8 +157,8 @@ an editor who can both write and publish; the demo password is in the newsroom-a
 TOKEN=$(OIDC_ISSUER=http://auth.localtest.me/realms/newsroom node ../newsroom-api/scripts/get-token.mjs)
 ```
 
-The token lasts 5 minutes. In the same terminal, publish 10 articles over about 30
-seconds. Each line should end in `published`:
+The token lasts 5 minutes. In the same terminal, publish 10 articles over about a
+minute. Each line should end in `published`:
 
 ```bash
 API=http://newsroom.localtest.me
