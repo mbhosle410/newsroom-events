@@ -1,0 +1,28 @@
+{
+  "name": "newsroom-events",
+  "private": true,
+  "description": "Event-driven services for the Newsroom platform: Kafka consumers for search and cache, Kubernetes and monitoring.",
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ],
+  "scripts": {
+    "build": "tsc -b packages/shared services/search services/cache-invalidator",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "jest"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "^11.14.0",
+    "@testcontainers/redis": "^11.14.0",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "jest": "^30.5.2",
+    "testcontainers": "^11.14.0",
+    "ts-jest": "^29.4.15",
+    "typescript": "^5.9.3"
+  }
+}

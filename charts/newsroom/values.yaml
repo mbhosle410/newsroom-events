@@ -1,0 +1,52 @@
+# Defaults for a local kind cluster. Override per environment with -f values-<env>.yaml.
+
+images:
+  api: { repository: newsroom-api, tag: local }
+  search: { repository: newsroom-search, tag: local }
+  cacheInvalidator: { repository: newsroom-cache-invalidator, tag: local }
+  pullPolicy: IfNotPresent # images are loaded into kind, not pulled
+
+ingress:
+  className: nginx
+  host: newsroom.localtest.me # *.localtest.me resolves to 127.0.0.1
+
+config:
+  kafkaBrokers: kafka:9092
+  kafkaTopic: newsroom.articles.v1
+  oidcIssuer: http://auth.localtest.me/realms/newsroom
+  oidcJwksUri: http://keycloak:8080/realms/newsroom/protocol/openid-connect/certs
+  otelEndpoint: http://jaeger:4318
+  throttleLimit: "120"
+
+# Local values only. In a real cluster these come from a secret manager
+# (External Secrets, Sealed Secrets), never from a values file in git.
+secrets:
+  apiDatabaseUrl: postgres://newsroom:newsroom@postgres:5432/newsroom
+  searchDatabaseUrl: postgres://newsroom:newsroom@postgres:5432/search
+  redisUrl: redis://redis:6379
+
+api:
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 192Mi }
+    limits: { memory: 384Mi }
+  autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 5, targetCPU: 70 }
+
+relay:
+  replicas: 1 # more is safe (SKIP LOCKED), but one is enough
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 256Mi }
+
+search:
+  # Up to one per topic partition (3); more would sit idle in the consumer group.
+  replicas: 2
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 256Mi }
+
+cacheInvalidator:
+  replicas: 1
+  resources:
+    requests: { cpu: 25m, memory: 96Mi }
+    limits: { memory: 192Mi }

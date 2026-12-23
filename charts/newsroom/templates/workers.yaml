@@ -1,0 +1,71 @@
+{{- /* The three event workers share one shape: a Deployment plus a Service for /metrics. */ -}}
+{{- $workers := list
+  (dict "name" "relay" "image" .Values.images.api "values" .Values.relay "port" 3100
+        "command" (list "node" "--require" "./dist/observability/tracing.js" "dist/outbox/relay-main.js")
+        "dbKey" "API_DATABASE_URL")
+  (dict "name" "search" "image" .Values.images.search "values" .Values.search "port" 3200
+        "dbKey" "SEARCH_DATABASE_URL")
+  (dict "name" "cache-invalidator" "image" .Values.images.cacheInvalidator "values" .Values.cacheInvalidator "port" 3300
+        "redis" true)
+}}
+{{- range $w := $workers }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $w.name }}
+  labels: {{- include "newsroom.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $w.name }}
+spec:
+  replicas: {{ $w.values.replicas }}
+  selector:
+    matchLabels: { app.kubernetes.io/name: {{ $w.name }} }
+  {{- include "newsroom.rollingUpdate" $ | nindent 2 }}
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: {{ $w.name }}, app.kubernetes.io/part-of: newsroom }
+      annotations: {{- include "newsroom.configChecksum" $ | nindent 8 }}
+    spec:
+      # Consumers leave their group cleanly on SIGTERM, so partitions move to
+      # the remaining pods straight away instead of after a session timeout.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: {{ $w.name }}
+          image: "{{ $w.image.repository }}:{{ $w.image.tag }}"
+          imagePullPolicy: {{ $.Values.images.pullPolicy }}
+          {{- with $w.command }}
+          command: {{ toJson . }}
+          {{- end }}
+          ports: [{ name: http, containerPort: {{ $w.port }} }]
+          envFrom: [{ configMapRef: { name: newsroom-config } }]
+          env:
+            - { name: OTEL_SERVICE_NAME, value: {{ $w.name }} }
+            - { name: PORT, value: {{ $w.port | quote }} }
+            - { name: RELAY_PORT, value: {{ $w.port | quote }} }
+            {{- with $w.dbKey }}
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: newsroom-secrets, key: {{ . }} } }
+            {{- end }}
+            {{- if $w.redis }}
+            - name: REDIS_URL
+              valueFrom: { secretKeyRef: { name: newsroom-secrets, key: REDIS_URL } }
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            failureThreshold: 4
+          resources: {{- toYaml $w.values.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $w.name }}
+  labels: {{- include "newsroom.labels" $ | nindent 4 }}
+spec:
+  selector: { app.kubernetes.io/name: {{ $w.name }} }
+  ports: [{ name: http, port: {{ $w.port }}, targetPort: http }]
+{{- end }}

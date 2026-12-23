@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels: {{- include "newsroom.labels" . | nindent 4 }}
+    app.kubernetes.io/name: api
+spec:
+  {{- if not .Values.api.autoscaling.enabled }}
+  replicas: {{ .Values.api.replicas }}
+  {{- end }}
+  selector:
+    matchLabels: { app.kubernetes.io/name: api }
+  {{- include "newsroom.rollingUpdate" . | nindent 2 }}
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: api, app.kubernetes.io/part-of: newsroom }
+      annotations: {{- include "newsroom.configChecksum" . | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: api
+          image: "{{ .Values.images.api.repository }}:{{ .Values.images.api.tag }}"
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          # Migrations run in the pre-upgrade Job, so the pod only starts the server.
+          command: ["node", "--require", "./dist/observability/tracing.js", "dist/main.js"]
+          ports: [{ name: http, containerPort: 3000 }]
+          envFrom: [{ configMapRef: { name: newsroom-config } }]
+          env:
+            - { name: OTEL_SERVICE_NAME, value: newsroom-api }
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: newsroom-secrets, key: API_DATABASE_URL } }
+            - name: REDIS_URL
+              valueFrom: { secretKeyRef: { name: newsroom-secrets, key: REDIS_URL } }
+          # Ready = can serve traffic (needs Postgres). Live = the process works at
+          # all. Kept apart so a database outage stops traffic instead of
+          # restarting every pod.
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /health/live, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          lifecycle:
+            # Endpoints are removed asynchronously. Waiting a few seconds before
+            # shutting down lets the ingress stop sending traffic first, so a
+            # rolling update drops no requests.
+            preStop: { exec: { command: ["sleep", "5"] } }
+          resources: {{- toYaml .Values.api.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels: {{- include "newsroom.labels" . | nindent 4 }}
+spec:
+  selector: { app.kubernetes.io/name: api }
+  ports: [{ name: http, port: 3000, targetPort: http }]
+---
+# During node maintenance, keep at least one API pod running.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: api }
+{{- if .Values.api.autoscaling.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
+  minReplicas: {{ .Values.api.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.api.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ .Values.api.autoscaling.targetCPU }} }
+{{- end }}

@@ -1,0 +1,134 @@
+# The whole platform on one machine. Expects the newsroom-api repo next to this one:
+#   projects/newsroom-api   projects/newsroom-events
+name: newsroom
+
+x-otel: &otel
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: newsroom, POSTGRES_PASSWORD: newsroom, POSTGRES_DB: newsroom }
+    ports: ["5432:5432"]
+    volumes: ["./docker/create-search-db.sql:/docker-entrypoint-initdb.d/01-search.sql:ro"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U newsroom"], interval: 5s, retries: 10 }
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 10 }
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    ports: ["8080:8080"]
+    volumes: ["../newsroom-api/keycloak:/opt/keycloak/data/import:ro"]
+
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      # One node that is both broker and controller (KRaft mode, no ZooKeeper).
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # Containers connect to kafka:9092; your laptop connects to localhost:9094.
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false" # topics are created on purpose, below
+    ports: ["9094:9094"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 5s
+      retries: 20
+
+  kafka-init:
+    image: apache/kafka:3.9.1
+    depends_on: { kafka: { condition: service_healthy } }
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic newsroom.articles.v1 --partitions 3 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic newsroom.articles.v1.dlt --partitions 1 --replication-factor 1
+
+  api:
+    image: newsroom-api:local
+    build: ../newsroom-api
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: newsroom-api
+      DATABASE_URL: postgres://newsroom:newsroom@db:5432/newsroom
+      REDIS_URL: redis://redis:6379
+      OIDC_ISSUER: http://localhost:8080/realms/newsroom
+      OIDC_JWKS_URI: http://keycloak:8080/realms/newsroom/protocol/openid-connect/certs
+      THROTTLE_LIMIT: ${THROTTLE_LIMIT:-120}
+    ports: ["3000:3000"]
+    depends_on: { db: { condition: service_healthy }, redis: { condition: service_healthy } }
+
+  relay:
+    image: newsroom-api:local
+    command: ["node", "--require", "./dist/observability/tracing.js", "dist/outbox/relay-main.js"]
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: outbox-relay
+      DATABASE_URL: postgres://newsroom:newsroom@db:5432/newsroom
+      KAFKA_BROKERS: kafka:9092
+    healthcheck: # the image's own check is for the API's port
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3100/health || exit 1"]
+      interval: 10s
+    depends_on:
+      api: { condition: service_healthy } # the API runs the migrations
+      kafka-init: { condition: service_completed_successfully }
+
+  search:
+    image: newsroom-search:local
+    build: { context: ., args: { SERVICE: search } }
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: search
+      DATABASE_URL: postgres://newsroom:newsroom@db:5432/search
+      KAFKA_BROKERS: kafka:9092
+    ports: ["3200:3200"]
+    depends_on: { db: { condition: service_healthy }, kafka-init: { condition: service_completed_successfully } }
+
+  cache-invalidator:
+    image: newsroom-cache-invalidator:local
+    build: { context: ., args: { SERVICE: cache-invalidator } }
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: cache-invalidator
+      REDIS_URL: redis://redis:6379
+      KAFKA_BROKERS: kafka:9092
+    depends_on: { redis: { condition: service_healthy }, kafka-init: { condition: service_completed_successfully } }
+
+  jaeger:
+    image: jaegertracing/jaeger:latest
+    ports: ["16686:16686"] # UI: http://localhost:16686
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["9090:9090"] # UI: http://localhost:9090
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3001:3000"] # http://localhost:3001 (admin / admin)

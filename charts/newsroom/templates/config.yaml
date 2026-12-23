@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: newsroom-config
+  labels: {{- include "newsroom.labels" . | nindent 4 }}
+data:
+  KAFKA_BROKERS: {{ .Values.config.kafkaBrokers | quote }}
+  KAFKA_TOPIC: {{ .Values.config.kafkaTopic | quote }}
+  OIDC_ISSUER: {{ .Values.config.oidcIssuer | quote }}
+  OIDC_AUDIENCE: newsroom-api
+  OIDC_JWKS_URI: {{ .Values.config.oidcJwksUri | quote }}
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.config.otelEndpoint | quote }}
+  THROTTLE_LIMIT: {{ .Values.config.throttleLimit | quote }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: newsroom-secrets
+  labels: {{- include "newsroom.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  API_DATABASE_URL: {{ .Values.secrets.apiDatabaseUrl | quote }}
+  SEARCH_DATABASE_URL: {{ .Values.secrets.searchDatabaseUrl | quote }}
+  REDIS_URL: {{ .Values.secrets.redisUrl | quote }}

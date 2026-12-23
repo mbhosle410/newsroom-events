@@ -1,0 +1,6 @@
+apiVersion: v2
+name: newsroom
+description: The Newsroom platform's own services - API, outbox relay, search and cache invalidator.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

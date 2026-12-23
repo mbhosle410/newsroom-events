@@ -1,0 +1,37 @@
+groups:
+  - name: newsroom
+    rules:
+      # Messages are piling up faster than a consumer handles them, or it is stuck.
+      - alert: KafkaConsumerLagHigh
+        expr: sum by (job) (kafka_consumer_lag) > 100
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.job }} is {{ $value }} messages behind"
+          runbook: RUNBOOK.md#consumer-lag
+
+      # Publishes are committing but not reaching Kafka: relay down or Kafka down.
+      - alert: OutboxBacklog
+        expr: outbox_events_pending > 50
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $value }} events are waiting in the outbox"
+          runbook: RUNBOOK.md#outbox-backlog
+
+      - alert: EventsDeadLettered
+        expr: increase(events_handled_total{result="dead-lettered"}[10m]) > 0
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.job }} sent messages to the dead-letter topic"
+          runbook: RUNBOOK.md#dead-letters
+
+      - alert: ApiErrorRateHigh
+        expr: |
+          sum(rate(http_request_duration_seconds_count{status=~"5.."}[5m]))
+            / sum(rate(http_request_duration_seconds_count[5m])) > 0.05
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "More than 5% of API requests are failing"
+          runbook: RUNBOOK.md#api-errors

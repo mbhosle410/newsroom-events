@@ -1,0 +1,21 @@
+# ingress-nginx in front: one host, routed by path.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: newsroom
+  labels: {{- include "newsroom.labels" . | nindent 4 }}
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 2m
+    nginx.ingress.kubernetes.io/limit-rps: "50" # a first line of rate limiting, per client IP
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: {{ .Values.ingress.host }}
+      http:
+        paths:
+          - path: /search
+            pathType: Prefix
+            backend: { service: { name: search, port: { number: 3200 } } }
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: api, port: { number: 3000 } } }

@@ -1,0 +1,42 @@
+# The realm file comes from the newsroom-api repo; kind-up.sh creates this ConfigMap from it.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: keycloak }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: keycloak } }
+  template:
+    metadata: { labels: { app: keycloak } }
+    spec:
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.4
+          args: ["start-dev", "--import-realm"]
+          env:
+            - { name: KC_BOOTSTRAP_ADMIN_USERNAME, value: admin }
+            - { name: KC_BOOTSTRAP_ADMIN_PASSWORD, value: admin }
+            # Tokens are issued for the address your browser uses; the API
+            # fetches keys from the in-cluster address.
+            - { name: KC_HOSTNAME, value: "http://auth.localtest.me" }
+            - { name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC, value: "true" }
+            - { name: KC_PROXY_HEADERS, value: xforwarded }
+          ports: [{ containerPort: 8080 }]
+          volumeMounts: [{ name: realm, mountPath: /opt/keycloak/data/import }]
+      volumes: [{ name: realm, configMap: { name: keycloak-realm } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: keycloak }
+spec:
+  selector: { app: keycloak }
+  ports: [{ port: 8080 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: keycloak }
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: auth.localtest.me
+      http:
+        paths: [{ path: /, pathType: Prefix, backend: { service: { name: keycloak, port: { number: 8080 } } } }]

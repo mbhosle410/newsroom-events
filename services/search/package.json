@@ -1,0 +1,13 @@
+{
+  "name": "@newsroom/search",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "start": "node --require @newsroom/shared/dist/tracing.js dist/main.js"
+  },
+  "dependencies": {
+    "@newsroom/shared": "0.1.0",
+    "pg": "^8.23.1"
+  }
+}
