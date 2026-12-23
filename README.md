@@ -21,6 +21,34 @@ What it shows:
   through Kafka into both consumers, Prometheus metrics, a Grafana dashboard, JSON logs
   with trace IDs, and alerts on consumer lag and the outbox backlog.
 
+## See it run
+
+![One article published and followed through the outbox, Kafka, search, the cache and a trace](docs/demo/demo.gif)
+
+One article goes from Asha's draft to Ravi's publish. The outbox relay sends it to Kafka
+a fraction of a second after the commit, search indexes it, and a headline fix clears the cached
+copy. Both consumer groups end at lag 0, and a single trace covers all four services.
+The full run as a still is [demo-run.png](docs/demo/demo-run.png), and there's an
+[MP4](docs/demo/demo.mp4) for sharing.
+
+![Consumer lag, outbox backlog and events handled per second during two failure drills](docs/demo/drill-metrics.png)
+
+Five minutes of traffic, about one publish every 2 seconds, with two outages:
+
+- **Search stopped for 60 s:** the cache invalidator kept going. When search came back,
+  it handled the 30 events that had waited within a second. Each consumer reports its own
+  lag, so a stopped consumer shows a gap in the chart. `kafka-consumer-groups.sh` (see the [RUNBOOK](RUNBOOK.md)) shows the
+  backlog from Kafka's side.
+- **Kafka stopped for 45 s:** every publish still succeeded. 24 events waited in the
+  outbox and were sent about 10 seconds after Kafka came back. Both consumers then caught
+  up from a lag of 38 to 0.
+
+The chart is drawn from the same PromQL queries as the Grafana dashboard. I recorded
+both on Dec 24, 2026, on a cloud machine with Kafka, Postgres, Redis, Jaeger and
+Prometheus in Docker and the four services running on Node. Keycloak's image couldn't be
+downloaded there, so a local signing key stood in for it. `docker compose up --build`
+below runs the full setup, Keycloak included.
+
 ## Architecture
 
 ```
