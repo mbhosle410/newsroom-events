@@ -28,7 +28,8 @@ data:
     scrape_configs:
       # Finds every pod behind these Services, so all replicas are scraped.
       - job_name: newsroom
-        kubernetes_sd_configs: [{ role: endpoints }]
+        # Only this namespace: the Role below doesn't allow cluster-wide discovery.
+        kubernetes_sd_configs: [{ role: endpoints, namespaces: { own_namespace: true } }]
         relabel_configs:
           - source_labels: [__meta_kubernetes_service_name]
             regex: api|relay|search|cache-invalidator
